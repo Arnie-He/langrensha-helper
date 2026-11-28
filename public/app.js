@@ -674,23 +674,24 @@
 
   // ------------------------------------------------------------ 画面
 
+  function screenHtml() {
+    if (!cred || !V) return ui.claim ? claimScreen() : homeScreen();
+    if (V.phase === 'lobby') return lobbyScreen();
+    if (V.phase === 'deal') return dealScreen();
+    if (V.phase === 'night') return nightScreen();
+    if (V.phase === 'day') return dayScreen();
+    return overScreen();
+  }
   function paint() {
-    var html;
-    if (!cred || !V) html = ui.claim ? claimScreen() : homeScreen();
-    else if (V.phase === 'lobby') html = lobbyScreen();
-    else if (V.phase === 'deal') html = dealScreen();
-    else if (V.phase === 'night') html = nightScreen();
-    else if (V.phase === 'day') html = dayScreen();
-    else html = overScreen();
+    var html = screenHtml();
     if (html !== lastHtml) {
-      var m = app.querySelector('.main');
-      var keep = m ? m.getAttribute('data-k') : null;
-      var tpl = document.createElement('div');
-      tpl.innerHTML = html;
-      morph(app, tpl);
-      lastHtml = html;
-      var m2 = app.querySelector('.main');
-      if (m2 && m2.getAttribute('data-k') !== keep) m2.scrollTop = 0;
+      put(html);
+      // 圆桌能占多高要看它上面实际有多少东西（标题、汇总、投票结果……）：画完量一下，
+      // 和刚才按估计算的差得多，就按量到的再画一次（都在同一帧里，看不到第一次的样子）
+      if (measureRing()) {
+        html = screenHtml();
+        if (html !== lastHtml) put(html);
+      }
       var a = document.getElementById('in-name'), b = document.getElementById('in-code');
       if (a && a.value !== ui.name) a.value = ui.name;
       if (b && b.value !== ui.code) b.value = ui.code;
@@ -698,6 +699,31 @@
     paintSheet();
     paintPeek();
     paintSky();
+  }
+
+  function put(html) {
+    var m = app.querySelector('.main');
+    var keep = m ? m.getAttribute('data-k') : null;
+    var tpl = document.createElement('div');
+    tpl.innerHTML = html;
+    morph(app, tpl);
+    lastHtml = html;
+    var m2 = app.querySelector('.main');
+    if (m2 && m2.getAttribute('data-k') !== keep) m2.scrollTop = 0;
+  }
+  // 量一下圆桌（从它上面留的空开始）到第一屏底边还有多高，记在 ringRoom 里给 grid 用。变了就返回 true。
+  // 房主手机底部的「播报中」那一行一会儿出现一会儿消失，按它不在来算：开始、结束播报时座位不挪
+  // （播报的那两三秒里最底下可能被它挡住一点，往上滑就看得到）
+  var ringRoom = 0;
+  function measureRing() {
+    var ring = app.querySelector('.ring'), main = app.querySelector('.main'), say = app.querySelector('.bar .say');
+    if (!ring || !main || !ring.getBoundingClientRect) return false;
+    var sz = parseFloat(ring.style.getPropertyValue('--sz')) || 0;
+    var top = ring.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - sz / 2 - 12;
+    var room = Math.floor(main.clientHeight - top + (say && !say.hidden ? say.offsetHeight + 4 : 0));
+    if (!(room > 0) || Math.abs(room - ringRoom) <= 3) return false;
+    ringRoom = room;
+    return true;
   }
 
   // 把 a 里面的内容改成和 b 一样，但尽量在原来的节点上改，而不是整块换掉。
@@ -772,7 +798,10 @@
       banners += '<div class="banner act" data-act="unlock"><span>播报停了，点一下这里继续</span></div>';
     }
     (V.claims || []).forEach(function (c) {
-      banners += '<div class="banner act"><span>有人要用新手机回到 ' + c.seat + ' 号' + (c.name ? '（' + esc(c.name) + '）' : '') + '</span>' +
+      // 写上这个座位原来是谁（游戏中掉线的座位上名字的位置写着「掉线」）；新手机填的名字不一样时也写出来，房主一眼看得出不对
+      var owner = seatOf(c.seat).name || '';
+      banners += '<div class="banner act"><span>新手机' + (c.name && c.name !== owner ? '「' + esc(c.name) + '」' : '') +
+        '要接管 ' + c.seat + ' 号' + (owner ? '（' + esc(owner) + '）' : '') + '</span>' +
         '<button class="btn sm" data-act="claim-no" data-rid="' + esc(c.rid) + '">拒绝</button>' +
         '<button class="btn sm" data-act="claim-ok" data-rid="' + esc(c.rid) + '" data-n="' + c.seat + '">同意</button></div>';
     });
@@ -799,19 +828,317 @@
   function ask(title, hint) { return '<div class="ask"><h2>' + title + '</h2>' + (hint ? '<p>' + hint + '</p>' : '') + '</div>'; }
   function stage(title, body) { return '<div class="stage"><h2>' + title + '</h2>' + (body || '') + '</div>'; }
 
-  // 座位围成一圈：1 号在正上方，顺时针排下去，和大家实际围坐的样子一致。
-  // center 是圆桌中间显示的内容。
+  // 座位围成一圈：1 号在正上方，顺时针排下去，和大家实际围坐的样子一致。center 是圆桌中间显示的内容。
+  // 号码牌的中心钉在圈上，名字和标签往下挂（多一行字不会把号码牌顶上去）。
+  // 每个座位在 tile() 里登记自己身上挂了什么（警徽、「我 / 房主」、记号、胶囊、名字多宽、下面几行字），
+  // grid() 把它们换成几块矩形，再沿着这一圈一个挨一个地摆：每一对相邻座位按它们实际挨着的方向，
+  // 留出刚好互不压住的距离（左右挨着只要横着让开，上下挨着要让开挂下来的字），多出来的空按比例分给每一段。
+  // 桌子的大小看这一屏还剩多高（ringRoom，画完量的）：先照常大小、圆一点；放不下就压扁一点（人少的局先缩窄），
+  // 还放不下再把号码牌和名字小一号；人多的局最后再把名字收窄一点（长名字多省略几个字）。
+  // 地方够的时候照旧等距排开，看着整齐。同一屏里座位不乱挪（见 ringLast）。
+  // 10 人以上标签改成贴在号码牌底边的小胶囊（见 tile）。
+  var ringSeats = {};
+  // 上一次画圆桌的摆法。同一屏里只是座位上挂的东西变了（有人坐下、狼队友选了刀、有人投了票），
+  // 原来的位置只要还互不压住、也放得下，就一个都不挪：手指正要点的座位不会突然滑走
+  var ringLast = null;
+  // 这一屏是哪一屏：阶段、第几夜 / 第几天、白天的哪一步、夜里轮到的是哪种操作
+  function ringKey() {
+    var d = V.day || {}, p = (V.night && V.night.prompt) || {};
+    return [V.phase, V.night_no, d.no, d.stage, p.type, p.ui, ui.mode].join(':');
+  }
   function grid(fn, center) {
-    var n = V.seats.length;
-    var sz = n <= 6 ? 62 : n <= 9 ? 56 : n <= 12 ? 50 : n <= 15 ? 44 : 40;
-    var rx = 40, ry = 41;
-    var slots = V.seats.map(function (s, i) {
-      var a = i / n * Math.PI * 2;
-      var x = 50 + rx * Math.sin(a), y = 50 - ry * Math.cos(a);
-      return '<div class="slot" style="left:' + x.toFixed(2) + '%;top:' + y.toFixed(2) + '%">' + fn(s) + '</div>';
+    var n = V.seats.length, small = compact();
+    var vw = window.innerWidth || 375, vh = window.innerHeight || 700;
+    var full = Math.min(440, Math.min(vw, 520) - (vw <= 340 ? 20 : 32));      // 一整行多宽（页面最宽 520，两边留白）
+    ringSeats = {};
+    var tiles = V.seats.map(fn);
+    var info = V.seats.map(function (s) { return ringSeats[s.seat] || { lines: [] }; });
+    // 还没量过时按估计：顶栏、标题和底部按钮大约占多高
+    var room = ringRoom || vh - (V.phase === 'day' ? 270 : V.phase === 'night' ? 210 : 230);
+    var base = n <= 6 ? 1.06 : n <= 9 ? 1.1 : 0.9;
+    var sz0 = n <= 6 ? 62 : n <= 9 ? 56 : n <= 12 ? 50 : n <= 15 ? 44 : 40, floor = small ? 38 : 44;
+    // 大厅里每个座位都先按坐上了房主留出「房主」两个字的地方（房主随时可能入座、换座，别人手机上的座位不用挪）；
+    // 这样留了第一屏放不下、不留放得下（人很多、屏幕又矮），就不留
+    var held = info.map(function (m) {
+      if (!(m.cres > m.corner)) return m;
+      var c = {};
+      for (var k in m) c[k] = m[k];
+      c.corner = m.cres;
+      return c;
+    });
+    var pick = fit(held);
+    if (pick.over > 0 && held.some(function (m, i) { return m !== info[i]; })) {
+      var bare = fit(info);
+      if (bare.over <= 0 || bare.over < pick.over - 6) pick = bare; else info = held;
+    } else {
+      info = held;
+    }
+    function fit(info) {
+      var pick = null;
+      for (var step = 0; step < 3; step++) {
+        // tight：小一号；人多时第三档再把名字收窄（2）
+        var sz = Math.max(floor, sz0 - 4 * step), tight = step ? (small && step > 1 ? 2 : 1) : 0, below = ringBelow(info, sz, tight, small);
+        var H = room - sz - below - 14;             // 桌子本身（号码牌中心围成的一圈）最多能有多高
+        var ws = n <= 9 && H / base < full ? [Math.max(250, Math.min(full, H / base)), full] : [full];
+        for (var k = 0; k < ws.length; k++) {
+          // edge：桌子两边到屏幕边还有多宽（页面两边的留白，桌子缩窄时再加上缩掉的部分），长标签最多伸到这里
+          var w = Math.floor(ws[k]), edge = (full - w) / 2 + (vw <= 340 ? 10 : 16) - 2;
+          var geo = ringGeo(w, sz, info, tight, small, H / w, edge), over = geo.ratio * w + sz + geo.lab + 14 - room;
+          // 换一种（更扁、更小、名字更窄）只在能放下、或者至少少滑 6 像素时才值得
+          if (!pick || (over <= 0 && pick.over > 0) || over < pick.over - 6) {
+            pick = { sz: sz, w: w, geo: geo, step: step, tight: tight, edge: edge, over: over };
+          }
+          if (over <= 0) break;
+        }
+        if (pick.over <= 0) break;
+      }
+      return pick;
+    }
+    var ctx = [n, vw, ringKey()].join('|'), last = ringLast;
+    // 同一屏里，这一屏剩下的高度没变（只是座位上挂的东西变了）、或者重新算出来的桌子和原来差不多大
+    // （号码牌一样大，宽、高都差不到 24 像素）时，沿用原来的位置；但不能比重新排更出第一屏
+    // （同一步里上面多出一块投票结果、空间变小了，就重新排）
+    if (last && last.ctx === ctx && (Math.abs(last.room - room) <= 3 || (last.sz === pick.sz && last.step === pick.step &&
+        Math.abs(last.w - pick.w) <= 24 && Math.abs(last.geo.ratio * last.w - pick.geo.ratio * pick.w) <= 24))) {
+      var kept = ringStill(last, info, small);
+      if (kept && kept.geo.ratio * kept.w + kept.sz + kept.geo.lab + 14 - room <= Math.max(0, pick.over) + 2) pick = kept;
+    }
+    ringLast = { ctx: ctx, room: room, sz: pick.sz, step: pick.step, tight: pick.tight, w: pick.w, edge: pick.edge, geo: pick.geo };
+    var a = pick.w / 2 - pick.sz / 2 - 4;
+    var slots = tiles.map(function (html, i) {
+      var at = pick.geo.at[i];
+      return '<div class="slot" style="left:calc(50% + (50% - var(--sz) / 2 - 4px) * ' + (at[0] / a).toFixed(4) + ');top:' +
+        (50 + 50 * at[1] / pick.geo.b).toFixed(2) + '%">' + html + '</div>';
     }).join('');
-    var minw = n <= 9 ? '250px' : n <= 12 ? '300px' : '100%';
-    return '<div class="ring" style="--sz:' + sz + 'px;--minw:' + minw + '"><div class="table">' + (center || tableDefault()) + '</div>' + slots + '</div>';
+    return '<div class="ring' + (small ? ' compact' : '') + (pick.step ? ' tight' : '') + (small && pick.step > 1 ? ' narrow' : '') +
+      '" style="--sz:' + pick.sz + 'px;--w:' +
+      pick.w + 'px;--ratio:' + pick.geo.ratio + ';--lab:' + pick.geo.lab + 'px">' +
+      '<div class="table">' + (center || tableDefault()) + '</div>' + slots + '</div>';
+  }
+  function compact() { return V.seats.length >= 10; }
+  // 一段字大约多宽，以字号为单位，宁可算宽一点（按 XiaoWei 实测：汉字 1.02，M / W 0.87，其余大写 0.72 以内，小写和数字 0.55 以内）。
+  // 字体里没有的字换成别的字体画：“ ” · … 和拉丁字母大约一个字宽；★ → ① 这些符号区里有不少是彩色表情（✨ ⭐ 约 1.31），
+  // 一律按 1.36 算；昵称里常见的 ꧁ ꧂ ༺ ༻ 这类别的文字的花边最宽到约 2 个字宽，没列出来的一律按 2 算
+  function emw(t) {
+    t = String(t == null ? '' : t).replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, 'x');
+    var c = 0, last = 0;                 // last：前一个看得见的字算了多宽
+    for (var i = 0; i < t.length; i++) {
+      var ch = t.charAt(i), k = t.charCodeAt(i), w;
+      if (k === 0xfe0f) {
+        // 要求前一个字画成彩色表情：‼️ ™️ ©️ ㊗️ 1️⃣ 这些平时是普通符号的，也按表情宽算（中间隔着别的变体选择符也一样）
+        if (last > 0 && last < 1.36) { c += 1.36 - last; last = 1.36; }
+        continue;
+      }
+      if (k === 0x20e3) {
+        // 键帽：数字 / # / * + U+FE0F + U+20E3 合成一个表情；别的拼法可能画成两个，按宽的算
+        w = t.charCodeAt(i - 1) === 0xfe0f && /[0-9#*]/.test(t.charAt(i - 2)) ? 0 : 1.6;
+      } else if (k < 128) {
+        w = /[MWmw@%]/.test(ch) ? 0.88 : /[A-Z#&]/.test(ch) ? 0.73 : /[=~<>]/.test(ch) ? 0.66 :
+          /[ijlIJ1.,:;!'|()\s]/.test(ch) ? 0.36 : /[02-9]/.test(ch) ? 0.6 : 0.56;
+      } else if (k >= 0xd800 && k < 0xdc00) {
+        // 两个字符拼成的一个字：大多是表情；楔形文字、圣书字这几块特别宽
+        var cp = (k - 0xd800) * 0x400 + (t.charCodeAt(++i) - 0xdc00) + 0x10000;
+        w = cp >= 0x1f000 && cp < 0x1fb00 ? 1.36 : cp >= 0x12000 && cp < 0x13500 ? 5 : 2.06;
+      } else {
+        w = (k >= 0xfe00 && k < 0xfe10) || (k >= 0x200b && k < 0x2010) ? 0 :           // 变体选择符、零宽字符
+          k >= 0x2190 && k < 0x2c00 ? 1.36 :
+          k >= 0xfdf0 && k < 0xfe00 ? 6 : k === 0x2e3a ? 2 : k === 0x2e3b ? 3 :        // ﷽ 这类连写、⸺ ⸻ 长破折号
+          k < 0x530 || (k >= 0x1e00 && k < 0x2190) || (k >= 0x2e80 && k < 0xa000) || (k >= 0xac00 && k < 0xd800) ||
+          (k >= 0xf900 && k < 0xfb00) || (k >= 0xfe10 && k < 0xfe70) || (k >= 0xff00 && k < 0xfff0) ? 1.03 : 2;
+      }
+      c += w;
+      if (w > 0) last = w;
+    }
+    return Math.round(c * 100) / 100;
+  }
+  // 一个座位占的几块地方 [左, 上, 右, 下]，相对号码牌中心，像素，y 朝下。数字和 style.css 里 .seat 那几条一一对应
+  function seatBoxes(m, sz, tight, small) {
+    var h = sz / 2, out = [[-h, -h, h, h]];
+    if (m.star) out.push(small ? [-h - 7, -h - 7, -h + 13, -h + 13] : [-h - 9, -h - 9, -h + 17, -h + 17]);
+    if (m.corner) {
+      var cw = m.corner * (tight ? 10 : 11) + (tight ? 8 : 10);
+      out.push(!small ? [h + 9 - cw, -h - 5, h + 9, -h + 11] :
+        m.av ? [-h - 5, -h - 4, -h - 5 + cw, -h + 12] : [h + 5 - cw, -h - 4, h + 5, -h + 12]);
+    }
+    if (m.av) {
+      var bw = Math.max(20, m.av * 7.3 + 9);       // 亮了牌的座位，号码挪到角上的小圆牌
+      out.push(small ? [h + 5 - bw, -h - 6, h + 5, -h + 14] : [h + 5 - bw, h - 16, h + 5, h + 4]);
+    }
+    if (m.st) out.push(small ? [-8.5, h - 9, 8.5, h + 8] : [-h - 10, h - 19, -h + 12, h + 3]);
+    if (m.pill) out.push([-(m.pill * 11 + 10) / 2, h - 9, (m.pill * 11 + 10) / 2, h + 7]);
+    var y = h + 2, lh = tight ? 16 : 17;
+    if (m.name) {
+      var nw = Math.min(sz + (tight > 1 ? 8 : small ? 16 : 22), m.name * (tight ? 12 : 13) + 4);
+      y += small ? 6 : 0;
+      out.push([-nw / 2, y, nw / 2, y + lh]);
+      y += lh + 2;
+    }
+    if (m.lines && m.lines.length) {
+      var tw = Math.max.apply(null, m.lines) * 12 + 2;
+      out.push([-tw / 2, y, tw / 2, y + 15 * m.lines.length]);
+      y += 15 * m.lines.length + 2;
+    }
+    if (m.marks) out.push([-(m.marks * 20 - 2) / 2, y, (m.marks * 20 - 2) / 2, y + 16]);
+    return out;
+  }
+  // 座位 A 在原点、座位 B 在方向 (ux, uy) 上：B 至少要离开多远，两边的每一块都不重叠（中间再留 2 像素的缝）
+  function sepNeed(A, B, ux, uy) {
+    var need = 0;
+    for (var i = 0; i < A.length; i++) {
+      for (var j = 0; j < B.length; j++) {
+        var a = A[i], b = B[j];
+        // B 挪动 t 之后和 a 横着重叠、竖着重叠的 t 各是一段，两段都重叠时才算压住；要挪过两段重合部分的上端
+        var x = overlapT(a[0] - 2 - b[2], a[2] + 2 - b[0], ux), y = overlapT(a[1] - 2 - b[3], a[3] + 2 - b[1], uy);
+        var lo = Math.max(x[0], y[0]), hi = Math.min(x[1], y[1]);
+        if (hi > lo && hi > need) need = hi;
+      }
+    }
+    return need;
+  }
+  // 挪动 t·u 后落在开区间 (p, q) 里的 t 是哪一段
+  function overlapT(p, q, u) {
+    if (Math.abs(u) < 1e-9) return p < 0 && q > 0 ? [-Infinity, Infinity] : [Infinity, -Infinity];
+    return u > 0 ? [p / u, q / u] : [q / u, p / u];
+  }
+  // 同样的宽度、号码牌大小和座位内容，算出来的摆法都一样：记下来，不用每次重画都重算
+  // 号码牌下沿以下最多挂出来多高（名字、几行标签、狼人的选择）
+  function ringBelow(info, sz, tight, small) {
+    var below = 0;
+    info.forEach(function (m) { seatBoxes(m, sz, tight, small).forEach(function (r) { below = Math.max(below, r[3] - sz / 2); }); });
+    return Math.ceil(below);
+  }
+  // 宽 w、号码牌 sz 时每个座位放在哪。want 是这一屏放得下的高宽比：桌子最圆到 base，
+  // 屏幕矮时压扁到 want，但不扁过放得下所有座位、中间还看得见字的程度
+  var ringCache = {}, ringCacheN = 0;
+  function ringGeo(w, sz, info, tight, small, want, edge) {
+    var n = info.length, base = n <= 6 ? 1.06 : n <= 9 ? 1.1 : 0.9, below = ringBelow(info, sz, tight, small);
+    // 上边一排挂下来的字和桌子中间的字（约 60 高）之间也要留空
+    var least = Math.max(0.5, Math.ceil((sz / 2 + below + 34) * 2 / w * 100) / 100);
+    var t = Math.max(least, Math.min(base, Math.floor(want * 100) / 100));
+    var key = [w, sz, tight, small, t, Math.round(edge), JSON.stringify(info)].join('|');
+    if (ringCache[key]) return ringCache[key];
+    if (++ringCacheN > 60) { ringCache = {}; ringCacheN = 1; }
+    // 人多时排成圆角矩形的样子（人越多越方）：同样大小的桌子一圈更长，上下两排坐得下更多人，桌子就不用那么高
+    var boxes = info.map(function (m) { return seatBoxes(m, sz, tight, small); }), hw = 0;
+    boxes.forEach(function (bb) { bb.forEach(function (r) { hw = Math.max(hw, -r[0], r[2]); }); });
+    // 最左、最右的座位挂着的字（亮牌时的长死因、一排狼人记号）不能伸出屏幕：太宽就把这一圈往里收
+    var pw = n <= 9 ? 2 : n <= 12 ? 3 : n <= 15 ? 4 : 6, a = Math.min(w / 2 - sz / 2 - 4, w / 2 + (edge || 0) - hw);
+    var b = w / 2 * t, shape = loop(a, b, pw), idx = n === 1 ? [0] : evenly(shape, boxes);    // 只有一个座位（改板子减到 1 张牌）：放在正上方
+    if (!idx) {
+      // 等距排不下：先看这个高度一个挨一个摆放不放得下，不行就二分把桌子拉高到刚好放得下
+      if (!pack(shape, boxes, 1)) {
+        var lo = b, hi = w * 3;
+        for (var it = 0; it < 18; it++) {
+          var mid = (lo + hi) / 2;
+          if (pack(loop(a, mid, pw), boxes, 1)) hi = mid; else lo = mid;
+        }
+        b = hi;
+        shape = loop(a, b, pw);
+      }
+      // 多出来的空按比例分给每一段：把每一段要的距离一起放大，放大到刚好还绕得满一圈
+      idx = pack(shape, boxes, 1);
+      var k0 = 1, k1 = 3;
+      for (var it2 = 0; idx && it2 < 12; it2++) {
+        var k = (k0 + k1) / 2, got = pack(shape, boxes, k);
+        if (got) { idx = got; k0 = k; } else k1 = k;
+      }
+      if (!idx) idx = evenly(shape, null);       // 怎么都放不下（不会发生）：至少等距排开
+    }
+    var at = idx.map(function (q) { return shape.pts[q]; });
+    return (ringCache[key] = { ratio: Math.ceil(b * 2 / w * 1000) / 1000, b: b, at: at, lab: ringLab(at, boxes, b, sz) });
+  }
+  // 最低的号码牌下沿以下，实际还挂着多高的字（只看真正排在下面的那几个座位）
+  function ringLab(at, boxes, b, sz) {
+    var low = b + sz / 2;
+    for (var i = 0; i < at.length; i++) {
+      for (var r = 0; r < boxes[i].length; r++) low = Math.max(low, at[i][1] + boxes[i][r][3]);
+    }
+    return Math.ceil(low - b - sz / 2);
+  }
+  // 原来的摆法换上新的座位内容还行不行：任意两个座位都不压住、不伸出屏幕、上面一排挂下来的字碰不到桌子中间的字。
+  // 行就照原样用（只重算下面挂多高），不行返回 null
+  function ringStill(last, info, small) {
+    var sz = last.sz, geo = last.geo, at = geo.at, n = info.length, lim = last.w / 2 + last.edge;
+    var boxes = info.map(function (m) { return seatBoxes(m, sz, last.tight, small); });
+    if (at.length !== n || geo.b < sz / 2 + ringBelow(info, sz, last.tight, small) + 34) return null;
+    for (var i = 0; i < n; i++) {
+      for (var r = 0; r < boxes[i].length; r++) {
+        if (at[i][0] + boxes[i][r][0] < -lim || at[i][0] + boxes[i][r][2] > lim) return null;
+      }
+      for (var j = i + 1; j < n; j++) {
+        var dx = at[j][0] - at[i][0], dy = at[j][1] - at[i][1];
+        for (r = 0; r < boxes[i].length; r++) {
+          for (var q = 0; q < boxes[j].length; q++) {
+            var A = boxes[i][r], B = boxes[j][q];
+            if (A[0] - 1.5 < B[2] + dx && B[0] + dx < A[2] + 1.5 && A[1] - 1.5 < B[3] + dy && B[1] + dy < A[3] + 1.5) return null;
+          }
+        }
+      }
+    }
+    return { sz: sz, step: last.step, tight: last.tight, w: last.w, edge: last.edge,
+             geo: { ratio: geo.ratio, b: geo.b, at: at, lab: ringLab(at, boxes, geo.b, sz) } };
+  }
+  // 座位排成的一圈：|x/a|^p + |y/b|^p = 1（像素，原点在桌子中间，y 朝下）。p = 2 是椭圆，p 越大越接近圆角矩形。
+  // 从正上方开始顺时针，每隔约 2 像素弧长取一个点 [x, y]
+  function loop(a, b, p) {
+    var steps = 1440, e = 2 / p, raw = [], len = [0];
+    for (var i = 0; i <= steps; i++) {
+      var t = i / steps * Math.PI * 2, sn = Math.sin(t), cs = Math.cos(t);
+      raw.push([a * (sn < 0 ? -1 : 1) * Math.pow(Math.abs(sn), e), -b * (cs < 0 ? -1 : 1) * Math.pow(Math.abs(cs), e)]);
+      if (i) len.push(len[i - 1] + Math.sqrt(Math.pow(raw[i][0] - raw[i - 1][0], 2) + Math.pow(raw[i][1] - raw[i - 1][1], 2)));
+    }
+    var total = len[steps], m = 2 * Math.max(120, Math.round(total / 4)), pts = [], j = 0;     // 双数个点：正下方正好有一个
+    for (var q = 0; q < m; q++) {
+      var d = total * q / m;
+      while (j < steps - 1 && len[j + 1] < d) j++;
+      var p0 = raw[j], p1 = raw[j + 1], f = (d - len[j]) / ((len[j + 1] - len[j]) || 1);
+      pts.push([p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f]);
+    }
+    return { pts: pts, b: b };
+  }
+  // 第 i 个座位在点 p、第 j 个座位在点 q 时，两个座位之间够不够远（要的距离乘以 k）
+  function gapOk(shape, boxes, i, p, j, q, k) {
+    var P = shape.pts[p], Q = shape.pts[q], dx = Q[0] - P[0], dy = Q[1] - P[1], L = Math.sqrt(dx * dx + dy * dy);
+    if (L < 1) return false;
+    return L >= k * sepNeed(boxes[i], boxes[j], dx / L, dy / L);
+  }
+  // 等距排开（地方够时用，看着整齐）：每一对相邻座位都互不压住才算数。boxes 为 null 时不检查
+  function evenly(shape, boxes) {
+    var m = shape.pts.length, n = V.seats.length, idx = [];
+    for (var i = 0; i < n; i++) idx.push(i <= n / 2 ? Math.round(m * i / n) : m - idx[n - i]);     // 左半边照镜子，左右严格对称
+    for (var j = 0; boxes && j < n; j++) if (!gapOk(shape, boxes, j, idx[j], (j + 1) % n, idx[(j + 1) % n], 1)) return null;
+    return idx;
+  }
+  // 从 1 号（正上方）起顺时针往右半边一个挨一个地摆，每个座位放在离上一个刚好够远的地方（要的距离乘以 k）；
+  // 左半边照镜子摆，左右对称看着整齐。所以每一段要的距离取它和镜子里那一段中大的那个。
+  // 人数是双数时正下方坐一个人，单数时正下方左右两个人之间也要够远。放不下返回 null
+  function pack(shape, boxes, k) {
+    var m = shape.pts.length, mid = m / 2, n = boxes.length, half = Math.floor(n / 2), idx = [0], pts = shape.pts;
+    function mir(i) { return (n - i) % n; }
+    // 第 a 个在点 p、第 b 个在点 q；镜子里是第 mir(b) 个挨着第 mir(a) 个，方向左右反过来
+    function ok(a, p, b, q) {
+      var P = pts[p], Q = pts[q], dx = Q[0] - P[0], dy = Q[1] - P[1], L = Math.sqrt(dx * dx + dy * dy);
+      if (L < 1) return false;
+      return L >= k * Math.max(sepNeed(boxes[a], boxes[b], dx / L, dy / L), sepNeed(boxes[mir(b)], boxes[mir(a)], dx / L, -dy / L));
+    }
+    for (var i = 1; i <= half; i++) {
+      var p = idx[i - 1], q = p + 1, P = pts[p];
+      // 两个号码牌本身就要隔开 k·(号码牌 + 缝)，没到这么远的点不用细算
+      var lb = k * (boxes[i][0][2] * 2 + 4);
+      while (q <= mid && Math.pow(pts[q][0] - P[0], 2) + Math.pow(pts[q][1] - P[1], 2) < lb * lb) q++;
+      while (q <= mid && !ok(i - 1, p, i, q)) q++;
+      if (q > mid || (n % 2 && q >= mid)) return null;
+      idx.push(q);
+    }
+    if (n % 2 === 0) {
+      idx[half] = mid;                                  // 双数：正下方那个人坐在正中
+      if (!ok(half - 1, idx[half - 1], half, mid)) return null;
+    } else {
+      var x = pts[idx[half]][0];                         // 单数：正下方左右两个人隔着中线
+      if (!(2 * x >= k * sepNeed(boxes[half], boxes[half + 1], -1, 0))) return null;
+    }
+    for (var j = half + 1; j < n; j++) idx.push(m - idx[mir(j)]);
+    return idx;
   }
   function tableDefault() {
     if (V.phase === 'night') return '<div class="sm">第 ' + V.night_no + ' 夜</div>';
@@ -844,13 +1171,21 @@
     }
     return { m: m, words: words };
   }
-  // 一行汇总：「已投票 7 / 12，未投票：3号、8号」
+  // 一行汇总：「已投票 7 / 12，未投票：3号、8号」。号码一行写不下时只写人数（谁没做看座位旁边的记号）：
+  // 这一行一旦折成两行，下面的圆桌就整个往下挪，而这时候大家正在点座位
   function progressLine(prog) {
     var all = Object.keys(prog.m).map(Number).sort(function (a, b) { return a - b; });
     if (!all.length) return '';
     var left = all.filter(function (s) { return prog.m[s] !== 'ok'; });
-    return '<div class="progline"><i class="st ok"></i>' + prog.words[0] + ' ' + (all.length - left.length) + ' / ' + all.length +
-      (left.length ? '<i class="st wait"></i>' + prog.words[1] + '：' + nums(left) : '') + '</div>';
+    var done = prog.words[0] + ' ' + (all.length - left.length) + ' / ' + all.length, rest = '';
+    if (left.length) {
+      rest = prog.words[1] + '：' + left.join('、') + '号';
+      // 两个记号各约 20、30 像素；这一行左右各缩进 4 像素（窄屏页面两边各留 10，否则 16），字号 15、字距 0.5
+      var vw = window.innerWidth || 375, width = Math.min(vw, 520) - (vw <= 340 ? 20 : 32) - 8;
+      var need = 50 + (emw(done) + emw(rest)) * 15 + (done.length + rest.length) * 0.5;
+      if (need > width - 4) rest = prog.words[1] + ' ' + left.length + ' 人';
+    }
+    return '<div class="progline"><i class="st ok"></i>' + done + (rest ? '<i class="st wait"></i>' + rest : '') + '</div>';
   }
   // 把上面的结果写进一个座位格子的参数里
   function withProgress(o, prog, seat) {
@@ -872,18 +1207,44 @@
     if (o.cls) cls.push(o.cls);
     if (s.shown) cls.push('hasav');
     var name = s.taken ? esc(s.name) : '空位';
+    // 游戏中有人掉线（锁屏、切走）：名字那一行改写成红色的「掉线」，不另加一行，旁边的座位不用让地方
+    var live = V.phase === 'night' || V.phase === 'day', gone = live && s.taken && s.alive && !s.online;
     var corner = s.seat === V.you.seat ? '我' : (s.host ? '房主' : '');
+    // 人多时亮了牌的座位，号码在右上角、「我 / 房主」挪到左上角；左上角已经有警徽（翻牌的白痴、骑士当着警长），
+    // 或者结束亮牌时，就不再写「我 / 房主」；「房主」两个字会碰到右上角的号码，也不写
+    if (compact() && s.shown && (s.sheriff || V.phase === 'over' || corner === '房主')) corner = '';
     var tag = o.tag || (s.shown ? role(s.shown).name : (!s.alive ? '出局' :
-      (s.taken && !s.online ? '掉线' : (s.can_vote === false ? '无票' : ''))));
+      (s.taken && !s.online && !live ? '掉线' : (s.can_vote === false ? '无票' : ''))));
     if (o.st) {
       // 9 人以内座位之间有空，直接把「已投票 / 未投票」写在名字下面；
       // 人再多就会互相压住，只留圆牌旁边的记号，文字看标题下面那一行汇总
-      if (V.seats.length <= 9) tag = (tag ? tag + '·' : '') + o.stw;
+      if (V.seats.length <= 9 && !tag) tag = o.stw;      // 已经有别的标签时不再接一段，太长会伸到邻座
       cls.push('st-' + o.st);
     }
-    var inner = (o.st ? '<i class="st ' + o.st + '"></i>' : '') + '<span class="tk">' + (s.sheriff ? '<i class="star" title="警长"></i>' : '') +
+    // 人多的时候标签贴在号码牌底边（一行，第二行以后的不显示），否则写在名字下面
+    var small = compact(), first = String(tag).split('<br>')[0], mark = o.st ? '<i class="st ' + o.st + '"></i>' : '';
+    // 人多时「做完了 / 还没做」的记号在号码牌底边正中：有胶囊就放进胶囊最前面，没有就单独贴在那里
+    var pill = small && tag ? '<i class="tg pill">' + mark + first + '</i>' : '';
+    if (pill) mark = '';
+    var line = tag && !small ? '<i class="tg">' + tag + '</i>' : '';
+    var marks = o.marks && o.marks.length ? '<span class="marks">' + o.marks.map(function (x) { return '<i>' + x + '</i>'; }).join('') + '</span>' : '';
+    // 告诉 grid 这个座位身上挂了什么、各有多宽：它据此决定相邻座位之间留多大的空。
+    // 大厅里大家正一个个点座位：每个座位都先按坐了一个最长名字、掉了线的人留地方，
+    // 别人坐下、换座、锁屏掉线时座位都不用挪（「我」只在自己点了座位之后才出现在自己的座位上；
+    // cres 是给「房主」留的宽，见 grid）。游戏中名字那一行至少按「掉线」两个字留宽。
+    // o.reserve 是先留出来的狼人记号个数（狼人选刀时每个活着的人都按狼人都选了它留，队友选了刀别的座位也不用挪）
+    var lobby = V.phase === 'lobby';
+    ringSeats[s.seat] = {
+      name: Math.max(s.taken ? emw(name) : 0, lobby ? 8 : 0, live && s.taken && s.alive ? 2.06 : 0), star: s.sheriff ? 1 : 0,
+      corner: corner ? emw(corner) : 0, cres: lobby ? 2.06 : 0, av: s.shown ? String(s.seat).length : 0,
+      st: mark ? 1 : 0, pill: Math.max(pill ? emw(first) + (o.st ? 1.1 : 0) : 0, lobby && small ? 2.06 : 0),
+      lines: line ? String(tag).split('<br>').map(emw) : (lobby && !small ? [2.06] : []),
+      marks: Math.max(marks ? o.marks.length : 0, o.reserve || 0)
+    };
+    // 「做完了」的记号和胶囊放在号码牌外面：不能点的座位只把号码牌和名字压淡，它们保持清楚
+    var inner = '<span class="tk">' + (s.sheriff ? '<i class="star" title="警长"></i>' : '') +
       (corner ? '<i class="corner">' + corner + '</i>' : '') + (s.shown ? av(s.shown) : '') + '<b>' + s.seat + '</b></span>' +
-      '<span class="nm">' + name + '</span>' + (tag ? '<i class="tg">' + tag + '</i>' : '') + (o.extra || '');
+      mark + pill + (gone ? '<span class="nm gone">掉线</span>' : '<span class="nm">' + name + '</span>') + line + marks;
     if (o.act && !o.dis) {
       return '<button class="' + cls.join(' ') + '" data-act="' + o.act + '" data-seat="' + s.seat + '">' + inner + '</button>';
     }
@@ -1094,9 +1455,11 @@
       main = ask('狼人，选今晚的目标', solo ? '' : '全体选同一人后确认。') +
         extra +
         grid(function (s) {
-          var marks = p.wolves.filter(function (w) { return p.picks[w] === s.seat; })
-            .map(function (w) { return '<i>' + w + '</i>'; }).join('');
-          if (p.extra === s.seat) marks += '<i>双</i>';
+          var who = p.wolves.filter(function (w) { return p.picks[w] === s.seat; });
+          var most = compact() ? 2 : 4;                    // 一排最多这么多个，多的写成「+N」（10 人以上号码牌小，只放两个）
+          var fit = p.extra === s.seat ? most - 1 : most;  // 机械狼第二刀的那个人还要挂一个「双」，一共也不超过 most 个
+          if (who.length > fit) who = who.slice(0, fit - 1).concat(['+' + (who.length - fit + 1)]);
+          if (p.extra === s.seat) who = who.concat(['双']);
           var mate = has(p.wolves, s.seat) && s.seat !== me;
           var r = p.roles[s.seat];
           var can = ui.mode === 'extra' ? s.alive : has(p.targets, s.seat);
@@ -1105,7 +1468,9 @@
             sel: ui.mode !== 'extra' && mine === s.seat,
             cls: (has(p.wolves, s.seat) ? 'mate ' : '') + 'kill',
             tag: mate ? (r && r !== 'wolf' ? role(r).name : '同伴') : '',
-            extra: marks ? '<span class="marks">' + marks + '</span>' : ''
+            // 每个活着的人都按这一排记号排满的样子留地方：队友陆续选同一个人时座位不挪。
+            // 机械狼和队友一起拿刀时把「双」也算进去；他一个人拿刀时「双」只会在他自己点了以后出现，不另留
+            marks: who, reserve: s.alive ? Math.min(p.wolves.length + (p.double && p.wolves.length > 1 ? 1 : 0), most) : 0
           });
         });
       var lab = p.agreed === null ? (solo ? '先选一名玩家' : '等全体选同一人') :
@@ -1307,7 +1672,8 @@
         var c = o.causes[s.seat], love = has(o.lovers, s.seat), mixed = s.shown === 'mixed';
         return tile(s, {
           cls: s.shown && (role(s.shown).team === 'wolf' || (mixed && o.camps[s.seat] === 'wolf')) ? 'wolfrole' : '',
-          tag: role(s.shown).name + (mixed && o.model && !love ? '·跟' + o.model + '号' : '') + (love ? '·情侣' : '') + (c ? '<br>' + esc(c) : '')
+          tag: role(s.shown).name + (mixed && o.model && !love ? '·跟' + o.model + '号' : '') +
+            (love ? '·情侣' : '') + (c && !compact() ? '<br>' + esc(c) : '')
         });
       }) +
       '<div class="sec-t">复盘</div><div class="card log">' + o.log.map(function (t) { return '<p>' + esc(t) + '</p>'; }).join('') + '</div>';
@@ -1459,8 +1825,9 @@
       case 'claim-cancel': return cancelClaim();
       case 'claim-no': return act('claim_no', { rid: ds.rid });
       case 'claim-ok':
-        var rid = ds.rid;
-        return confirm({ title: '让新手机接管 ' + ds.n + ' 号？', text: '先当面确认是这个座位的本人。原来那台手机会被踢出。', ok: '同意',
+        var rid = ds.rid, owner = seatOf(+ds.n).name;
+        return confirm({ title: '让新手机接管 ' + ds.n + ' 号' + (owner ? '（' + esc(owner) + '）' : '') + '？',
+          text: '先当面确认是这个座位的本人。原来那台手机会被踢出。', ok: '同意',
           run: function () { act('claim_ok', { rid: rid }); } });
 
       // 通用
@@ -1662,6 +2029,15 @@
   }
   ['pointerup', 'pointercancel'].forEach(function (t) { document.addEventListener(t, unpeek); });
   window.addEventListener('blur', unpeek);
+  // 屏幕变宽变窄（转屏、拖动窗口）：圆桌的高度是按宽度算的，重画一次。
+  // 只是高度变了（键盘弹出、地址栏收起）不用管；正在输入时也不动，免得键盘被收起来
+  var lastW = window.innerWidth;
+  window.addEventListener('resize', function () {
+    if (window.innerWidth === lastW) return;
+    lastW = window.innerWidth;
+    var f = document.activeElement;
+    if (!(f && (f.tagName === 'INPUT' || f.tagName === 'TEXTAREA'))) paint();
+  });
   document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
   document.addEventListener('visibilitychange', function () {

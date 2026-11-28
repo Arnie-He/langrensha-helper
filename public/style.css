@@ -34,6 +34,7 @@
   --faint: rgba(236, 226, 198, .34);
   --accent: #d9b24a;
   --ok: #a9bf72;
+  --pilltx: #1c1712;           /* 实心小标签上的字 */
   --outline: url(art/frame_line.svg);
   --dash: url(art/frame_dash.svg);
   --tok: url(art/token.svg);
@@ -76,6 +77,7 @@ body[data-sky="day"], body[data-sky="dawn"] {
   --faint: rgba(28, 23, 18, .4);
   --accent: #8f3226;
   --ok: #4f5f33;
+  --pilltx: #ece2c6;
   --outline: url(art/frame_line_ink.svg);
   --dash: url(art/frame_dash_ink.svg);
   --tok-empty: url(art/token_empty_ink.svg);
@@ -152,7 +154,7 @@ img { -webkit-user-drag: none; }
 }
 .banner.act { display: flex; align-items: center; gap: 10px; border-image-source: url(art/frame_gold.svg); color: var(--ink); }
 .banner.warn.act { border-image-source: url(art/frame_red.svg); color: var(--bone); }
-.banner span { flex: 1; }
+.banner span { flex: 1; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }   /* 很长的英文名也能折行，不把按钮挤出框 */
 
 .main {
   flex: 1;
@@ -272,19 +274,13 @@ img { -webkit-user-drag: none; }
 
 /* ---------- 圆桌座位 ---------- */
 
-/* 圆桌的大小跟着屏幕高度走：--chrome 是这一页里圆桌以外的东西（顶栏、标题、底部按钮）大约占多高，
-   剩下的高度都给圆桌，所以座位总在第一屏里；--minw 保证人多时不会缩到名字互相压住 */
+/* 圆桌的宽 --w、高宽比 --ratio、号码牌大小 --sz、号码牌下面还挂着多高的字 --lab，
+   都由 app.js 的 grid 按人数、这一屏还剩多高和座位上挂的东西算好。号码牌的中心在桌子边上，
+   所以上下各留出半个号码牌，下面再留出挂着的字 */
 .ring {
-  --avail: calc(100vh - var(--st) - var(--sb) - var(--chrome, 220px) - var(--sz) - 22px);
-  position: relative; width: min(100%, 440px, max(var(--minw, 250px), calc(var(--avail) / 1.06)));
-  margin: calc(var(--sz) / 2 + 8px) auto calc(var(--sz) / 2 + 16px); aspect-ratio: 1 / 1.06;
+  position: relative; width: min(100%, var(--w, 100%)); aspect-ratio: 1 / var(--ratio, 1.06);
+  margin: calc(var(--sz) / 2 + 12px) auto calc(var(--sz) / 2 + var(--lab, 38px) + 8px);
 }
-@supports (height: 100dvh) {
-  .ring { --avail: calc(100dvh - var(--st) - var(--sb) - var(--chrome, 220px) - var(--sz) - 22px); }
-}
-.main[data-k="lobby"] .ring { --chrome: 230px; }
-.main[data-k^="day"] .ring { --chrome: 270px; }
-.main[data-k="over"] .ring { --chrome: 230px; }
 
 /* 圆桌中间的一圈刻度 */
 .ring::before {
@@ -297,7 +293,11 @@ img { -webkit-user-drag: none; }
 .table .big small { font-size: 18px; color: var(--dim); }
 .table .sm { margin-top: 2px; font: 14px/1.3 var(--hand); letter-spacing: 1px; color: var(--dim); white-space: nowrap; }
 
-.slot { position: absolute; transform: translate(-50%, -50%); width: calc(var(--sz) + 22px); }
+/* 号码牌的中心对准座位点，名字和标签往下挂。
+   只有画出来的号码牌、名字、标签、记号能点：座位格子比号码牌宽，空白的地方要是也能点，
+   挨得近的两个座位，后画的那个会盖住前一个号码牌的边 */
+.slot { position: absolute; transform: translate(-50%, calc(var(--sz) / -2)); width: calc(var(--sz) + 22px); pointer-events: none; }
+.slot .tk, .slot .nm, .slot .tg, .slot .marks, .slot .st { pointer-events: auto; }
 .seat { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 100%; text-align: center; }
 .seat .tk { position: relative; width: var(--sz); height: var(--sz); display: grid; place-items: center; background: var(--tok) center / 100% 100% no-repeat; }
 .seat .tk b { font: 400 calc(var(--sz) * .44)/1 var(--hand); color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -324,20 +324,50 @@ button.seat:active .tk { opacity: .7; }
 .seat.dead .nm { color: var(--faint); text-decoration: line-through; }
 /* 不可选的座位只把圆牌和名字压淡，「做完了 / 还没做」的记号保持清楚 */
 .seat.dis .tk, .seat.dis .nm { opacity: .35; }
+.seat.dis .nm.gone { opacity: 1; }      /* 名字那一行写着「掉线」时是记号，不压淡 */
 .seat.dead.dis .tk, .seat.dead.dis .nm { opacity: .8; }
 .seat.mate .tk { background-image: url(art/token_red.svg); }
-.seat.mate .tg, .seat.wolfrole .tg, .seat.off:not(.dead) .tg { color: var(--red2); }
+.seat.mate .tg, .seat.wolfrole .tg, .lobby .seat.off .tg { color: var(--red2); }
+.seat .nm.gone { color: var(--red2); }      /* 游戏中掉线：名字那一行写「掉线」 */
 .seat .marks { display: flex; gap: 2px; justify-content: center; min-height: 16px; }
 .seat .marks i { min-width: 16px; height: 16px; padding: 0 3px; background: var(--red); color: var(--bone); border-radius: 8px; font: 400 11px/16px var(--hand); font-style: normal; }
 
-/* 做完了 / 还没做：圆牌左下角一个小记号 */
-.seat .st { position: absolute; left: 1px; top: calc(var(--sz) - 17px); z-index: 3; width: 22px; height: 22px; background: center / contain no-repeat; }
+/* 做完了 / 还没做：圆牌左下角一个小记号（人多时挪到号码牌底边正中，有标签胶囊就放进胶囊最前面）。
+   它和标签胶囊都在号码牌外面（.seat 里，号码牌在 .seat 的正上方居中），不跟着不能点的座位一起变淡 */
+.seat .st { position: absolute; left: calc(50% - var(--sz) / 2 - 10px); top: calc(var(--sz) - 19px); z-index: 3; width: 22px; height: 22px; background: center / contain no-repeat; }
+.ring.compact .seat .st { width: 17px; height: 17px; left: calc(50% - 8.5px); top: calc(var(--sz) - 9px); }
+.ring.compact .seat .tg.pill .st { position: static; display: inline-block; width: 12px; height: 12px; margin: 0 2px -2px -3px; }
+/* 人多时的标签：贴在号码牌底边的小胶囊，实心底色，比名字下面那行小字清楚，也不多占一行 */
+.seat .tg.pill {
+  position: absolute; left: 50%; top: calc(var(--sz) - 9px); z-index: 3; transform: translateX(-50%);
+  padding: 0 5px; border-radius: 8px; font: 400 11px/16px var(--hand); white-space: nowrap;
+  background: var(--accent); color: var(--pilltx);
+}
+.seat.st-ok .tg.pill { background: var(--ok); color: var(--pilltx); }
+.seat.st-wait .tg.pill { background: var(--accent); color: var(--pilltx); }
+.seat.mate .tg.pill, .seat.wolfrole .tg.pill, .lobby .seat.off .tg.pill { background: var(--red); color: var(--bone); }   /* 深红底，浅色字对比度约 6:1 */
+.ring.compact .slot { width: calc(var(--sz) + 16px); }      /* 名字窄一点，不伸到邻座的记号底下 */
+/* 人多时警徽和「我 / 房主」少伸出来一点，不碰到邻座挂下来的名字 */
+.ring.compact .seat .corner { top: -4px; right: -5px; }
+.ring.compact .seat .star { top: -7px; left: -7px; width: 20px; height: 20px; }
+.ring.compact .seat .nm { margin-top: 6px; }
+/* 屏幕矮的时候号码牌小一号，名字和「我 / 房主」也小一号（见 grid） */
+.ring.tight .seat .nm { font-size: 12px; line-height: 16px; }
+.ring.tight .seat .corner { padding: 0 4px; font-size: 10px; }
+.ring.narrow .slot { width: calc(var(--sz) + 8px); }      /* 人很多、屏幕又矮：长名字多省略几个字，换来不用往下滑 */
+/* 结束亮牌：好人的身份用深色胶囊，狼人阵营用红色，一眼分得出两边 */
+.main[data-k="over"] .seat .tg.pill { background: var(--tx); color: var(--bg); }
+.main[data-k="over"] .seat.wolfrole .tg.pill { background: var(--red); color: var(--bone); }
+/* 亮了牌的座位（结束时全员，或者游戏中翻牌的白痴、骑士）号码挪到右上角，底边留给标签；
+   「我 / 房主」挪到左上角（左上角有警徽、或者结束亮牌时 app.js 就不写它了） */
+.ring.compact .seat.hasav .tk b { top: -6px; bottom: auto; }
+.ring.compact .seat.hasav .corner { right: auto; left: -5px; }
 .st.ok { background-image: url(art/mark_done.svg); }
 .st.wait { background-image: url(art/mark_wait.svg); }
 .seat.st-ok .tg { color: var(--ok); }
 .seat.st-wait .tg { color: var(--accent); }
 /* 标题下面的一行汇总 */
-.progline { margin: 4px 4px 0; font: 15px/1.5 var(--hand); letter-spacing: .5px; }
+.progline { margin: 4px 4px 0; font: 15px/1.5 var(--hand); letter-spacing: .5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* 永远一行（见 progressLine） */
 .progline .st { display: inline-block; width: 16px; height: 16px; margin: 0 4px -3px 0; background-position: center; background-size: contain; background-repeat: no-repeat; }
 .progline .st.wait { margin-left: 10px; }
 
@@ -485,6 +515,8 @@ button.seat:active .tk { opacity: .7; }
 
 @media (max-width: 340px) {
   .main, .bar { padding-left: 10px; padding-right: 10px; }
+  .top .ttl { font-size: 16px; letter-spacing: 0; }        /* 「第 1 天 · 警长竞选」在很窄的屏幕上也放得下 */
+  .top .code { letter-spacing: 1px; }
   .btn { font-size: 16px; letter-spacing: 1px; }
   .title { font-size: 54px; }
 }

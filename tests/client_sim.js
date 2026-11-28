@@ -790,12 +790,20 @@ test('换手机回到座位：先等房主同意，同意了才进得去；可�
   ok(es().url.indexOf('pid=p2') > 0 && es().url.indexOf('token=new') > 0);
 });
 
-test('房主：有人申请换手机回到座位时出现横幅，点同意还要再确认一次', function () {
+test('房主：有人申请换手机回到座位时出现横幅（写着这个座位原来是谁），点同意还要再确认一次', function () {
   boot();
-  push(night({ claims: [{ rid: 'r1', seat: 2, name: '新手机' }] }));
-  ok(seen('有人要用新手机回到 2 号（新手机）'));
+  // 游戏中掉线的座位上名字的位置写着「掉线」，横幅和确认框要写出座位原来是谁，房主才对得上
+  push(night({ claims: [{ rid: 'r1', seat: 2, name: 'P2' }] }));
+  ok(seen('新手机要接管 2 号（P2）'), '新手机填的名字和原来一样：只写一次');
+  push(night({ claims: [{ rid: 'r1', seat: 2, name: '' }] }));
+  ok(seen('新手机要接管 2 号（P2）'), '没填名字也写出座位原来是谁');
+  push(night({ claims: [{ rid: 'r1', seat: 2, name: '小李' }] }));
+  ok(seen('新手机「小李」要接管 2 号（P2）'), '不一样：两个名字都写出来');
+  push(night({ claims: [{ rid: 'r1', seat: 2, name: '<b>' }] }));
+  ok(seen('新手机「&lt;b&gt;」要接管 2 号（P2）'), '名字里的符号要转义');
   tap(btn('claim-ok', { rid: 'r1', n: '2' }, '同意'));
   eq(acts.filter(function (a) { return a.type === 'claim_ok'; }).length, 0, '先弹确认框');
+  ok(RENDER.sheet.indexOf('让新手机接管 2 号（P2）？') >= 0, '确认框也写出座位原来是谁');
   tap(btn('confirm-ok'));
   eq(acts.filter(function (a) { return a.type === 'claim_ok'; })[0].data, { rid: 'r1' });
 });
