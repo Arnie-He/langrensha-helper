@@ -153,6 +153,7 @@ PRESETS = [
     _p('p7', '7人 预女猎', wolf=2, villager=2, seer=1, witch=1, hunter=1),
     _p('p9', '9人 预女猎', wolf=3, villager=3, seer=1, witch=1, hunter=1),
     _p('p10', '10人 预女猎守', wolf=3, villager=3, seer=1, witch=1, hunter=1, guard=1),
+    _p('p10b', '10人 预女猎混', wolf=3, villager=3, seer=1, witch=1, hunter=1, mixed=1),
     _p('p12a', '12人 预女猎白', wolf=4, villager=4, seer=1, witch=1, hunter=1, idiot=1),
     _p('p12b', '12人 预女猎守', wolf=4, villager=4, seer=1, witch=1, hunter=1, guard=1),
     _p('p12c', '12人 狼王守卫', wolf=3, wolfking=1, villager=4, seer=1, witch=1, hunter=1, guard=1),
@@ -171,6 +172,16 @@ PRESETS = [
        magician=1),
     _p('p12n', '12人 丘比特', wolf=4, villager=4, seer=1, witch=1, hunter=1, cupid=1),
     _p('p13a', '13人 预女猎白混', wolf=4, villager=4, seer=1, witch=1, hunter=1, idiot=1, mixed=1),
+    _p('p14', '14人 狼王守卫', wolf=4, wolfking=1, villager=4, seer=1, witch=1, hunter=1, idiot=1,
+       guard=1),
+    _p('p15', '15人 白狼王守卫', wolf=4, whitewolf=1, villager=5, seer=1, witch=1, hunter=1, idiot=1,
+       guard=1),
+    _p('p16a', '16人 狼王骑士', wolf=4, wolfking=1, villager=5, seer=1, witch=1, hunter=1, idiot=1,
+       guard=1, knight=1),
+    _p('p16b', '16人 狼美人守墓人', wolf=4, beauty=1, villager=5, seer=1, witch=1, hunter=1, guard=1,
+       knight=1, gravekeeper=1),
+    _p('p18', '18人 双狼王', wolf=4, wolfking=1, whitewolf=1, villager=6, seer=1, witch=1, hunter=1,
+       idiot=1, guard=1, knight=1),
 ]
 
 MIN_SEATS, MAX_SEATS = 4, 18

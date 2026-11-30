@@ -232,8 +232,8 @@ img { -webkit-user-drag: none; }
 .home .main { padding: 0 26px 24px; }
 .hero { position: relative; padding: 8vh 0 26px; text-align: center; }
 .hero .moon { width: 80px; height: 80px; margin: 0 auto 8px; transform: rotate(12deg); }
-.snd { position: absolute; top: 6px; right: -14px; width: 44px; height: 44px; display: grid; place-items: center; color: var(--dim); }
-.snd svg { width: 18px; height: 18px; }
+.snd { position: absolute; top: 4px; right: -16px; width: 48px; height: 48px; display: grid; place-items: center; color: var(--dim); }
+.snd svg { width: 24px; height: 24px; }
 .snd.off svg .wave { display: none; }
 .snd:not(.off) svg .x { display: none; }
 .title { position: relative; display: inline-block; font: 400 64px/1.1 var(--hand); letter-spacing: 8px; text-indent: 8px; }
