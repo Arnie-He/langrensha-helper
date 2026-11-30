@@ -18,20 +18,26 @@
     muted: store('lrs:bgm') === 'off', wanted: false, ctx: null, out: null, timer: null, step: 0, next: 0,
     file: null, fileChecked: false, playing: false,
 
+    // 页面一打开就看有没有 bgm.m4a，这样第一次点屏幕时就知道该放哪一种
+    check: function () {
+      var self = this;
+      if (self.fileChecked) return;
+      self.fileChecked = true;
+      fetch('audio/bgm.m4a', { method: 'HEAD' }).then(function (r) {
+        if (!r.ok) return;
+        var a = new Audio('audio/bgm.m4a');
+        a.loop = true;
+        a.preload = 'auto';
+        a.setAttribute('playsinline', '');
+        self.file = a;
+        if (self.playing) { self.stopSynth(); self.playing = false; self.sync(); }
+      }, function () { /* 没有就合成 */ });
+    },
+
     // 必须在用户点击时调用一次，手机浏览器才允许出声
     unlock: function () {
       var self = this;
-      if (!self.fileChecked) {
-        self.fileChecked = true;
-        fetch('audio/bgm.m4a', { method: 'HEAD' }).then(function (r) {
-          if (r.ok) {
-            self.file = new Audio('audio/bgm.m4a');
-            self.file.loop = true;
-            self.file.volume = 0;
-            if (self.playing) { self.stopSynth(); self.playing = false; self.sync(); }
-          }
-        }, function () { /* 没有就合成 */ });
-      }
+      self.check();
       if (!self.ctx) {
         var AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
@@ -58,11 +64,19 @@
 
     start: function () {
       if (this.file) {
-        var a = this.file;
+        // 音量走 WebAudio 的 gain：iPhone 上 audio.volume 是只读的，淡入淡出只能这样做
+        var c = this.ctx, a = this.file, self = this;
+        if (!c) return;                          // 还没点过屏幕
+        if (!this.fileGain) {
+          this.fileGain = c.createGain();
+          this.fileGain.gain.value = 0;
+          c.createMediaElementSource(a).connect(this.fileGain);
+          this.fileGain.connect(c.destination);
+        }
         this.playing = true;
         var p = a.play();
-        if (p && p.catch) p.catch(function () { bgm.playing = false; });
-        fade(a, .38, 1500);
+        if (p && p.catch) p.catch(function () { self.playing = false; });
+        ramp(c, this.fileGain, .38, 1.5);
         return;
       }
       if (!this.ctx || this.ctx.state !== 'running') return;
@@ -72,7 +86,13 @@
 
     stop: function () {
       this.playing = false;
-      if (this.file) { var a = this.file; fade(a, 0, 900, function () { if (!bgm.playing) a.pause(); }); return; }
+      if (this.file) {
+        var a = this.file;
+        if (!this.fileGain) { a.pause(); return; }
+        ramp(this.ctx, this.fileGain, 0, .9);
+        setTimeout(function () { if (!bgm.playing) a.pause(); }, 950);
+        return;
+      }
       this.stopSynth();
     },
 
@@ -190,14 +210,13 @@
     return buf;
   }
 
-  function fade(a, to, ms, cb) {
-    var from = a.volume, t0 = Date.now();
-    (function f() {
-      var k = Math.min(1, (Date.now() - t0) / ms);
-      a.volume = from + (to - from) * k;
-      if (k < 1) requestAnimationFrame(f); else if (cb) cb();
-    })();
+  function ramp(c, g, to, secs) {
+    var t = c.currentTime;
+    g.gain.cancelScheduledValues(t);
+    g.gain.setValueAtTime(g.gain.value, t);
+    g.gain.linearRampToValueAtTime(to, t + secs);
   }
 
+  bgm.check();
   window.FX = { bgm: bgm };
 })();

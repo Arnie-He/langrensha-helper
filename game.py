@@ -1432,11 +1432,11 @@ class Room(object):
         d = self.g['day']
         e = d['elect']
         d['stage'] = 'e_vote'
-        # 第一轮只有警下的人投票；平票 PK 那一轮，退水的人也可以投。
-        # 一直留在警上的人（包括没进 PK 的）两轮都不投。
+        # 第一轮只有警下的人投票。平票 PK 那一轮，除了 PK 台上的人，其他人都投：
+        # 警下的、退水的、留在警上但没进 PK 的都可以。
         voters = list(e['voters'])
         if rnd == 2:
-            voters = sorted(set(voters) | set(e['withdrawn']))
+            voters = [s for s in e['players'] if s not in cands]
         e['vote'] = {'round': rnd, 'cands': list(cands), 'voters': voters, 'ballots': {}}
         self.cue(['elect_vote' if rnd == 1 else 'elect_vote_pk'])
 

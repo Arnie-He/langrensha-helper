@@ -1588,12 +1588,13 @@ class Sheriff(unittest.TestCase):
         t.heard = []
         t.act(1, 'elect_next')
         v = t.day()['elect']['vote']
-        self.assertEqual((v['round'], v['voters']), (2, [1, 3, 5, 6, 8, 9]))   # PK：警下 + 退水
-        self.assertEqual(t.day(9)['elect']['mine'], 'vote')
-        self.assertIsNone(t.day(7)['elect']['mine'])         # 留在警上没进 PK 的 7 号不投
+        self.assertEqual((v['round'], v['voters']), (2, [1, 3, 5, 6, 7, 8, 9]))   # PK：除了 PK 台上的人都投
+        self.assertEqual(t.day(9)['elect']['mine'], 'vote')  # 退水的 9 号可以投
+        self.assertEqual(t.day(7)['elect']['mine'], 'vote')  # 留在警上没进 PK 的 7 号也可以投
+        self.assertIsNone(t.day(2)['elect']['mine'])         # PK 台上的人不投
         with self.assertRaises(GameError):
-            t.act(7, 'elect_vote', target=2)
-        for s, to in ((1, 2), (3, 2), (5, 4), (6, 4), (8, 0), (9, 4)):
+            t.act(2, 'elect_vote', target=4)
+        for s, to in ((1, 2), (3, 2), (5, 4), (6, 4), (7, 0), (8, 0), (9, 4)):
             t.act(s, 'elect_vote', target=to)
         t.flush()
         self.assertIn('elect_vote_pk', t.heard)
@@ -1615,10 +1616,10 @@ class Sheriff(unittest.TestCase):
         self.assertEqual((t.stage(), e['pk']), ('e_pk', [2, 4]))
         t.act(1, 'elect_next')                               # PK 发言结束，再投
         v = t.day()['elect']['vote']
-        self.assertEqual((v['round'], v['cands'], v['voters']), (2, [2, 4], [1, 3, 5, 6, 8, 9]))
+        self.assertEqual((v['round'], v['cands'], v['voters']), (2, [2, 4], [1, 3, 5, 6, 7, 8, 9]))
         with self.assertRaises(GameError):
-            t.act(7, 'elect_vote', target=2)                 # 落选的警上玩家也不能投
-        for s, to in ((1, 2), (3, 2), (5, 4), (6, 4), (8, 0), (9, 0)):
+            t.act(4, 'elect_vote', target=2)                 # PK 台上的人不能投（落选的警上玩家 7 号可以）
+        for s, to in ((1, 2), (3, 2), (5, 4), (6, 4), (7, 0), (8, 0), (9, 0)):
             t.act(s, 'elect_vote', target=to)
         t.flush()
         self.assertEqual(t.g['badge'], 'lost')               # 再次平票，警徽流失
