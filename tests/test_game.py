@@ -1539,6 +1539,69 @@ class Sheriff(unittest.TestCase):
         self.assertTrue(t.view(1)['seats'][6]['sheriff'])
         self.assertIn('badge_pass', t.heard)
 
+    def test_speech_timer(self):
+        t = self.start(kill=0)
+        with self.assertRaises(GameError):
+            t.act(3, 'timer', op='go')                       # 举手环节不计时
+        for s in range(1, 10):
+            t.act(s, 'elect_run', run=s in (2, 4))
+        t.flush()
+        self.assertNotIn('sheriff_extra', t.day(1))          # 竞选时还没有警长
+        with self.assertRaises(GameError):
+            t.act(2, 'timer', op='sheriff')
+        t.act(2, 'timer', op='go')                           # 竞选发言：大家一样长
+        tm = t.day(9)['timer']
+        self.assertEqual((tm['seat'], tm['secs'], tm['paused']), (2, 90, False))
+        self.assertTrue(88 <= tm['left'] <= 90)
+        t.act(2, 'timer', op='pause')
+        left = t.day(9)['timer']['left']
+        time.sleep(.05)
+        self.assertEqual((t.day(9)['timer']['left'], t.day(9)['timer']['paused']), (left, True))   # 暂停时不走
+        t.act(5, 'timer', op='go')                           # 接着走，还是 2 号的这一轮
+        tm = t.day(9)['timer']
+        self.assertEqual((tm['seat'], tm['paused']), (2, False))
+        self.assertTrue(left - 1 <= tm['left'] <= left)
+        t.act(5, 'timer', op='reset')                        # 长按：回到没开始
+        self.assertNotIn('timer', t.day(9))
+        t.act(2, 'timer', op='go')
+        t.act(1, 'elect_next')
+        self.assertNotIn('timer', t.day(9))                  # 换了环节，钟回到没开始的样子
+        for s in (2, 4):
+            t.act(s, 'elect_withdraw', out=s == 2)
+        t.flush()                                            # 只剩 4 号：直接当选
+        self.assertEqual((t.stage(), t.g['sheriff']), ('discuss', 4))
+        self.assertEqual(t.day(1)['sheriff_extra'], 30)
+        t.act(6, 'timer', op='go')                           # 谁点都一样：线下一般一个人替大家计时
+        self.assertEqual(t.day(1)['timer']['secs'], 90)
+        t.act(6, 'timer', op='go')                           # 走着的时候再点「开始」不会重来
+        self.assertEqual(t.day(1)['timer']['seat'], 6)
+        t.act(6, 'timer', op='pause')
+        left = t.day(1)['timer']['left']
+        t.act(6, 'timer', op='sheriff')                      # 轮到警长：这一轮多 30 秒
+        tm = t.day(1)['timer']
+        self.assertEqual((tm['secs'], tm['left'], tm['sheriff']), (120, left + 30, True))
+        t.act(6, 'timer', op='sheriff')                      # 只加一次
+        self.assertEqual(t.day(1)['timer']['secs'], 120)
+        t.act(6, 'timer', op='reset')
+        t.act(6, 'timer', op='sheriff')                      # 还没开始：直接按警长的时长开始
+        tm = t.day(1)['timer']
+        self.assertEqual((tm['secs'], tm['paused']), (120, False))
+
+    def test_speech_timer_settings(self):
+        t = Table(D9, sheriff=True, speech=60, sheriff_extra=0)
+        self.assertEqual((t.room.config['speech'], t.room.config['sheriff_extra']), (60, 0))
+        t.act(1, 'config', speech=45, sheriff_extra='abc')  # 不在选项里的不认
+        self.assertEqual((t.room.config['speech'], t.room.config['sheriff_extra']), (60, 0))
+        t.act(1, 'config', speech='0')
+        self.assertEqual(t.room.config['speech'], 0)
+        t.deal()
+        t.night(kill=0)
+        for s in range(1, 10):
+            t.act(s, 'elect_run', run=s == 2)
+        t.flush()
+        with self.assertRaises(GameError):
+            t.act(2, 'timer', op='go')                       # 设成不计时
+
     def test_nobody_runs(self):
         t = self.start(kill=0)
         for s in range(1, 10):

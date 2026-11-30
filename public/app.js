@@ -668,6 +668,7 @@
     // 有的确认框只对点开时的情况有效（跳过某个环节、不等某几个人）：情况变了就收起来，别的确认框不受影响
     if (ui.sheet && ui.sheet.valid && !ui.sheet.valid()) ui.sheet = null;
     if (V.you.host) Speaker.preload();
+    clockSync();
     paint();
     Speaker.pump();
   }
@@ -913,7 +914,7 @@
     return '<div class="ring' + (small ? ' compact' : '') + (pick.step ? ' tight' : '') + (small && pick.step > 1 ? ' narrow' : '') +
       '" style="--sz:' + pick.sz + 'px;--w:' +
       pick.w + 'px;--ratio:' + pick.geo.ratio + ';--lab:' + pick.geo.lab + 'px">' +
-      '<div class="table">' + (center || tableDefault()) + '</div>' + slots + '</div>';
+      '<div class="table' + (center && center.indexOf('class="clock') >= 0 ? ' clk' : '') + '">' + (center || tableDefault()) + '</div>' + slots + '</div>';
   }
   function compact() { return V.seats.length >= 10; }
   // 一段字大约多宽，以字号为单位，宁可算宽一点（按 XiaoWei 实测：汉字 1.02，M / W 0.87，其余大写 0.72 以内，小写和数字 0.55 以内）。
@@ -1140,6 +1141,103 @@
     for (var j = half + 1; j < n; j++) idx.push(m - idx[mir(j)]);
     return idx;
   }
+  // ---------- 发言计时钟：白天发言的环节，桌子中间换成一个钟。线下一般是一个人拿着手机替大家计时、报谁发言，
+  // 所以钟上不写谁在发言。点一下开始，再点暂停，再点接着走，长按重置；有警长时多一个「警长 +30」；
+  // 所有手机同步显示（服务器只给「还剩几秒」，换算成本机时间几点结束）。最后 5 秒钟面跳、指针抖，
+  // 开始计时的那台手机每秒嘀一声，到点响一下
+  var clk = { on: false, paused: false, end: 0, rest: 0, secs: 0, seat: 0, last: -1, held: false, sh: false };
+  var SPEECH = ['e_speech', 'e_pk', 'discuss', 'pk', 'dusk'];
+  function speechSecs() { var v = V.config.speech; return v == null ? 90 : +v; }
+  function clockOn() { return !!(V && V.phase === 'day' && V.day && has(SPEECH, V.day.stage) && speechSecs() > 0); }
+  function clockSync() {
+    var t = clockOn() && V.day.timer;
+    if (!t) { clk.on = false; clk.last = -1; clockLoop(); return; }
+    var fresh = !clk.on || clk.seat !== t.seat || clk.secs !== t.secs || clk.paused !== !!t.paused;
+    clk.on = true; clk.seat = t.seat; clk.secs = t.secs; clk.paused = !!t.paused; clk.sh = !!t.sheriff;
+    if (clk.paused) {
+      clk.rest = t.left * 1000;
+    } else {
+      // 同一次计时，每次推来的「还剩几秒」都会有零点几秒的网络误差：差得不多就不改，钟不会来回跳
+      var end = Date.now() + t.left * 1000;
+      if (fresh || Math.abs(end - clk.end) > 600) clk.end = end;
+    }
+    if (fresh) clk.last = -1;
+    clockLoop();
+  }
+  function clockMs() { return clk.paused ? clk.rest : Math.max(0, clk.end - Date.now()); }
+  function clockState() {
+    var base = speechSecs();
+    if (!clk.on) return { left: base, frac: 1, txt: mmss(base), sub: '', cls: '', ms: base * 1000 };
+    var ms = clockMs(), left = Math.ceil(ms / 1000);
+    return {
+      left: left, frac: ms / (clk.secs * 1000), txt: mmss(left), ms: ms,
+      sub: clk.paused ? '暂停 · 长按重置' : ms <= 0 ? '时间到' : '',
+      cls: clk.paused ? ' paused' : ms <= 0 ? ' over' : ms <= 5000 ? ' hurry run' : ' run'
+    };
+  }
+  function mmss(n) { return Math.floor(n / 60) + ':' + ('0' + n % 60).slice(-2); }
+  function clockHtml() {
+    var st = clockState(), deg = (1 - st.frac) * 360;
+    return '<button class="clock' + st.cls + '" data-act="timer" aria-label="发言计时">' +
+      '<svg viewBox="-100 -100 200 200" aria-hidden="true">' +
+      '<circle class="arc" r="91" pathLength="100" transform="rotate(-90)" stroke-dasharray="' + (st.frac * 100).toFixed(2) +
+      ' 100" stroke-dashoffset="' + (-(1 - st.frac) * 100).toFixed(2) + '"/>' +
+      '<g class="shk"><g class="hand" transform="rotate(' + deg.toFixed(1) + ')"><path d="M0 -50L0 -84"/><circle cy="-50" r="4.5"/></g></g>' +
+      '</svg><span class="tx"><b class="big">' + st.txt + '</b>' + (st.sub ? '<span class="sm">' + st.sub + '</span>' : '') + '</span></button>' +
+      // 有警长时：轮到警长发言，计时的人点这里，这一轮多给几秒（还没开始就直接按警长的时长开始）
+      (V.day.sheriff_extra && !(clk.on && clk.sh && st.ms > 0) ? '<button class="clk-sh" data-act="timer-sh">警长 +' + V.day.sheriff_extra + '</button>' : '');
+  }
+  // 走动的时候每 100 毫秒只改钟本身（字、指针、圆弧），不重画整屏
+  var clkT = null;
+  function clockLoop() {
+    var run = clk.on && !clk.paused && clockMs() > 0;
+    if (run && !clkT) clkT = setInterval(clockTick, 100);
+    if (!run && clkT) { clearInterval(clkT); clkT = null; }
+  }
+  function clockTick() {
+    var el = app.querySelector('.clock');
+    if (!V || !clockOn()) { clk.on = false; return clockLoop(); }
+    var st = clockState();
+    if (el) {
+      var tpl = document.createElement('div');
+      tpl.innerHTML = clockHtml();
+      morph(el.parentNode, tpl);
+    }
+    // 开始计时的那台手机（计时的人）：最后 5 秒每秒嘀一声，到点响一下
+    var mine = clk.seat ? clk.seat === V.you.seat : V.you.host;
+    if (st.left !== clk.last) {
+      if (mine && clk.last !== -1 && FX.beep) {
+        if (st.left <= 5 && st.left > 0) FX.beep(st.left <= 2 ? 1320 : 990, .07, .18);
+        if (st.left === 0) { FX.beep(784, .18, .25); setTimeout(function () { FX.beep(523, .4, .25); }, 190); }
+      }
+      clk.last = st.left;
+    }
+    clockLoop();
+  }
+  // 长按钟面 0.6 秒：重置。松手前就生效（手机轻震一下），松手时的那次点击不再算「开始 / 暂停」
+  var holdT = null;
+  function clockDown(e) {
+    var el = e.target && e.target.closest ? e.target.closest('.clock') : null;
+    if (!el || !el.classList) return;
+    clearTimeout(holdT);
+    el.classList.add('press');
+    holdT = setTimeout(function () {
+      holdT = null;
+      el.classList.remove('press');
+      if (!clk.on) return;
+      clk.held = true;
+      setTimeout(function () { clk.held = false; }, 1500);
+      if (navigator.vibrate) try { navigator.vibrate(30); } catch (x) { /* 不支持就算了 */ }
+      act('timer', { op: 'reset' });
+    }, 600);
+  }
+  function clockUp() {
+    clearTimeout(holdT);
+    holdT = null;
+    var el = app.querySelector('.clock.press');
+    if (el && el.classList) el.classList.remove('press');
+  }
+
   function tableDefault() {
     if (V.phase === 'night') return '<div class="sm">第 ' + V.night_no + ' 夜</div>';
     if (V.phase === 'day') {
@@ -1280,7 +1378,9 @@
   function rulesText() {
     var c = V.config;
     var w = { first: '女巫仅首夜可自救', never: '女巫不可自救', always: '女巫可自救' }[c.witch_self_save];
-    return (c.sheriff ? '有警长竞选，' : '无警长，') + (c.roles.witch ? w + '，' : '') + (c.win === 'all' ? '屠城' : '屠边');
+    var sp = c.speech == null ? 90 : +c.speech, ex = c.sheriff_extra == null ? 30 : +c.sheriff_extra;
+    return (c.sheriff ? '有警长竞选，' : '无警长，') + (c.roles.witch ? w + '，' : '') + (c.win === 'all' ? '屠城' : '屠边') +
+      (sp ? '，每人发言 ' + sp + ' 秒' + (c.sheriff && ex ? '，警长多 ' + ex + ' 秒' : '') : '');
   }
 
   function joinUrl() {
@@ -1526,6 +1626,19 @@
     return '<div class="card votes"><div class="vt">' + ttl + '</div>' + rows + '</div>';
   }
 
+  // 这一局所有的投票，按天分组，最新的在上面
+  function votesLogHtml() {
+    var by = {}, days = [];
+    (V.votes || []).forEach(function (r) {
+      if (!by[r.day]) { by[r.day] = []; days.push(r.day); }
+      by[r.day].push(r);
+    });
+    var html = days.reverse().map(function (n) {
+      return '<div class="sec-t">第 ' + n + ' 天</div>' + by[n].map(votesHtml).join('');
+    }).join('');
+    return '<h2>投票记录</h2>' + (html || '<p class="hint">还没有投过票</p>') + '<div style="height:12px"></div>' + btn('关闭', 'close', 'pri');
+  }
+
   function dayScreen() {
     var d = V.day, me = V.you, host = me.host, e = d.elect, head = '', bar = '', pick = null;
     var names = { wait: '播报中', settle: '出局确认', discuss: '发言', vote: '投票', pk: 'PK 发言', dusk: '天黑前',
@@ -1654,8 +1767,12 @@
     var main = head + progressLine(prog) + latest + (resFirst ? res : '') + grid(function (s) {
       var o = pick ? pick(s) : {};
       if (inElection && !o.tag) o.tag = has(e.cands, s.seat) ? '警上' : has(e.withdrawn, s.seat) ? '已退水' : '';
+      // 竞选中还在争警徽的人（投票时是这一轮的候选人，PK 时是 PK 的人）：号码标红
+      if (inElection && has(d.stage === 'e_vote' && e.vote ? e.vote.cands : d.stage === 'e_pk' ? e.pk : e.cands, s.seat)) {
+        o.cls = (o.cls ? o.cls + ' ' : '') + 'cand';
+      }
       return tile(s, withProgress(o, prog, s.seat));
-    }) + (resFirst ? '' : res) + (d.feed.length > 1 ? '<div class="sec-t">今天</div>' + feed : '');
+    }, clockOn() ? clockHtml() : '') + (resFirst ? '' : res) + (d.feed.length > 1 ? '<div class="sec-t">今天</div>' + feed : '');
     return frame({ title: '第 ' + d.no + ' 天 · ' + (names[d.stage] || ''), main: main, bar: bar, peek: true, key: 'day' + d.stage });
   }
 
@@ -1719,6 +1836,8 @@
         body = menuHtml();
       } else if (s.type === 'config') {
         body = configHtml();
+      } else if (s.type === 'votes') {
+        body = votesLogHtml();
       }
       html = '<div class="mask" data-act="close"></div><div class="box">' + body + '</div>';
     }
@@ -1752,6 +1871,7 @@
       if (has(['discuss', 'pk', 'e_speech', 'e_withdraw', 'e_pk'], d.stage)) items += btn('自爆（狼人）', 'boom');
       if (d.stage === 'discuss') items += btn('决斗（骑士）', 'duel');
     }
+    if (V.votes && V.votes.length) items += btn('投票记录', 'votes');
     items += btn(FX.bgm.muted ? '打开背景音乐' : '关闭背景音乐', 'snd');
     if (host && ph === 'lobby') items += btn('试音', 'test');
     if (host && ph === 'night' && V.skip_key) items += btn('跳过当前环节', 'skip');
@@ -1794,6 +1914,8 @@
       '<div class="seg-t">警长竞选</div>' + seg('sheriff', [['true', '有'], ['false', '没有']]) +
       '<div class="seg-t">女巫自救</div>' + seg('witch_self_save', [['first', '仅首夜'], ['never', '不可以'], ['always', '可以']]) +
       '<div class="seg-t">狼人获胜条件</div>' + seg('win', [['side', '屠边'], ['all', '屠城']]) +
+      '<div class="seg-t">每人发言时间</div>' + seg('speech', [['60', '1 分'], ['90', '1 分半'], ['120', '2 分'], ['180', '3 分'], ['0', '不限']]) +
+      (c.sheriff && +c.speech !== 0 ? '<div class="seg-t">警长发言</div>' + seg('sheriff_extra', [['30', '多 30 秒'], ['60', '多 1 分'], ['0', '一样长']]) : '') +
       '<div style="height:16px"></div>' + btn('完成', 'close', 'pri');
   }
 
@@ -1832,6 +1954,7 @@
 
       // 通用
       case 'unlock': return;                     // 全局点击已经处理了解锁
+      case 'votes': ui.sheet = { type: 'votes' }; return paint();
       case 'snd': FX.bgm.toggle(); lastHtml = ''; lastSheet = ''; return paint();
       case 'close': ui.sheet = (ui.sheet && ui.sheet.back) || null; return paint();
       case 'qr': ui.sheet = { type: 'qr' }; return paint();
@@ -1868,6 +1991,10 @@
         var o = {};
         o[ds.k] = ds.k === 'sheriff' ? ds.v === 'true' : ds.v;
         return act('config', o);
+      case 'timer-sh': return act('timer', { op: 'sheriff' });
+      case 'timer':
+        if (clk.held) { clk.held = false; return; }          // 长按重置后松手的那一下
+        return act('timer', { op: clk.on && !clk.paused && clockMs() > 0 ? 'pause' : 'go' });
       case 'role-info': return note(role(ds.r).name, medal(ds.r) + esc(role(ds.r).desc));
       case 'test': ui.sheet = null; paint(); return act('test');
       case 'deal': return act('deal');
@@ -1972,7 +2099,8 @@
   function sig(el) {
     var d = el.dataset;
     // 座位牌上的字（名字、「掉线」之类）会随别人的状态变，不算「变成了别的」；其它按钮连文字一起比
-    return Object.keys(d).sort().map(function (k) { return k + '=' + d[k]; }).join('&') + '|' + (d.seat ? '' : el.textContent);
+    // 计时钟上的数字每 100 毫秒都在变，也不算
+    return Object.keys(d).sort().map(function (k) { return k + '=' + d[k]; }).join('&') + '|' + (d.seat || d.act === 'timer' ? '' : el.textContent);
   }
   function onDown(e) {
     // 手机上手指抬起以后，浏览器会补发一个 mousedown，紧接着就是 click。这个 mousedown 发生在画面更新之后，
@@ -2028,6 +2156,8 @@
     paint();
   }
   ['pointerup', 'pointercancel'].forEach(function (t) { document.addEventListener(t, unpeek); });
+  document.addEventListener('pointerdown', clockDown);
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (t) { document.addEventListener(t, clockUp); });
   window.addEventListener('blur', unpeek);
   // 屏幕变宽变窄（转屏、拖动窗口）：圆桌的高度是按宽度算的，重画一次。
   // 只是高度变了（键盘弹出、地址栏收起）不用管；正在输入时也不动，免得键盘被收起来

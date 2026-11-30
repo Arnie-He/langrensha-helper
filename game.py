@@ -41,6 +41,9 @@ ALIVE_FOR = 16.0             # 连接还在，但这么久没有回应心跳（�
 CUE_STALL = 25.0             # 一条语音排到队首这么久还没播完，就认为房主手机的播报卡住了
 GHOST_AFTER = 60.0           # 进了房间却一直没连上来、也没入座的人，在大厅名单里留这么久就清掉
 CLAIM_TTL = 300.0            # 「换手机回到座位」的申请，房主这么久没处理就作废
+SPEECH_SECS = (0, 60, 90, 120, 150, 180)      # 房主可选的每人发言时长（0 = 不计时）
+SHERIFF_EXTRA = (0, 30, 60)                   # 警长发言多给的秒数
+SPEECH_STAGES = ('e_speech', 'e_pk', 'discuss', 'pk', 'dusk')   # 有人发言、桌子中间显示计时钟的环节
 CLAIM_HOLD = 1800.0          # 批准以后，申请人的手机这么久之内拿起来都能直接进去（中途锁了屏也不怕）
 CLAIM_KEEP = 64              # 最多记着多少条申请（含处理完的）。有人不停地申请又撤回时，先扔掉最早处理完的
 
@@ -68,11 +71,11 @@ def clean_name(name):
     return name[:8] or '玩家'
 
 
-def _int(v):
+def _int(v, bad=0):
     try:
         return int(v)
     except (TypeError, ValueError):
-        return 0
+        return bad
 
 
 def _join(seats):
@@ -482,6 +485,10 @@ class Room(object):
             cfg['win'] = data['win']
         if 'sheriff' in data:
             cfg['sheriff'] = bool(data['sheriff'])
+        if _int(data.get('speech'), -1) in SPEECH_SECS:
+            cfg['speech'] = _int(data['speech'])
+        if _int(data.get('sheriff_extra'), -1) in SHERIFF_EXTRA:
+            cfg['sheriff_extra'] = _int(data['sheriff_extra'])
         n = self.n
         for q in self.players.values():        # 人数变少时，坐在被取消座位上的人站起来
             if q['seat'] > n:
@@ -547,6 +554,7 @@ class Room(object):
             'badge': 'open' if self.config['sheriff'] else 'off',   # open / held / lost / off
             'elect_day': 1,
             'night': None, 'day': None, 'winner': None, 'log': [],
+            'votes': [],                       # 每一轮投票的票型（放逐和警长竞选），给「投票记录」看
         }
         self.phase = 'deal'
         self.cue(['deal'])
@@ -1326,6 +1334,59 @@ class Room(object):
         }
         self.cue(['elect_start'])
 
+    def a_timer(self, p, data):
+        """桌子中间的发言计时钟，所有手机上同步显示。线下一般是一个人拿着手机替大家计时，所以不管是谁点的。op：
+        go      没开始 / 到点了：开始一轮新的计时；暂停中：接着走
+        pause   走着的时候暂停
+        reset   回到没开始的样子（长按）
+        sheriff 警长发言：这一轮多给 sheriff_extra 秒（还没开始就直接按警长的时长开始）"""
+        if self.phase != 'day' or self.g['day']['stage'] not in SPEECH_STAGES:
+            raise GameError('现在不是发言环节')
+        secs = self.config.get('speech', 90)
+        if not secs:
+            raise GameError('这一局不计时')
+        if not p['seat'] and p['id'] != self.host:
+            raise GameError('先入座')
+        d, now = self.g['day'], time.time()
+        tm = d.get('timer')
+        if tm and tm['stage'] != d['stage']:
+            tm = d['timer'] = None
+        over = tm and tm['left'] is None and tm['end'] <= now
+        op = data.get('op')
+        if op == 'reset':
+            d['timer'] = None
+        elif op == 'pause':
+            if tm and tm['left'] is None and not over:
+                tm['left'], tm['end'] = tm['end'] - now, 0
+        elif op == 'go':
+            if tm and tm['left'] is not None:
+                tm['end'], tm['left'] = now + tm['left'], None
+            elif not tm or over:
+                d['timer'] = {'seat': p['seat'], 'secs': secs, 'end': now + secs, 'left': None,
+                              'stage': d['stage'], 'sheriff': False}
+        elif op == 'sheriff':
+            extra = self.config.get('sheriff_extra', 30)
+            if not self._sheriff_bonus_ok():
+                raise GameError('现在没有警长')
+            if not tm or over:
+                secs += extra
+                d['timer'] = {'seat': p['seat'], 'secs': secs, 'end': now + secs, 'left': None,
+                              'stage': d['stage'], 'sheriff': True}
+            elif not tm.get('sheriff'):
+                tm['secs'] += extra
+                tm['sheriff'] = True
+                if tm['left'] is not None:
+                    tm['left'] += extra
+                else:
+                    tm['end'] += extra
+        else:
+            raise GameError('未知操作')
+
+    def _sheriff_bonus_ok(self):
+        g = self.g
+        return bool(g['sheriff'] and g['seats'][g['sheriff']]['alive'] and self.config.get('sheriff_extra', 30)
+                    and not g['day']['stage'].startswith('e_'))
+
     def _need_stage(self, *stages):
         if self.phase != 'day' or self.g['day']['stage'] not in stages:
             raise GameError('现在不能这样做')
@@ -1466,8 +1527,10 @@ class Room(object):
                 counts[target] = counts.get(target, 0) + 1
         best = max(counts.values()) if counts else 0
         top = sorted(s for s, c in counts.items() if c == best)
-        e['results'].append({'round': v['round'], 'ballots': dict(v['ballots']),
-                             'counts': counts, 'top': top, 'kind': 'elect'})
+        res = {'round': v['round'], 'ballots': dict(v['ballots']),
+               'counts': counts, 'top': top, 'kind': 'elect'}
+        e['results'].append(res)
+        g.setdefault('votes', []).append(dict(res, day=d['no']))
         e['vote'] = None
         if not top:
             d['feed'].append('警下全部弃票')
@@ -1767,9 +1830,10 @@ class Room(object):
                 counts[target] = counts.get(target, 0) + (1.5 if voter == g['sheriff'] else 1)
         best = max(counts.values()) if counts else 0
         top = sorted(s for s, c in counts.items() if c == best)
-        d['results'].append({'round': v['round'], 'ballots': dict(v['ballots']),
-                             'counts': counts, 'top': top, 'kind': 'exile',
-                             'sheriff': g['sheriff']})
+        res = {'round': v['round'], 'ballots': dict(v['ballots']),
+               'counts': counts, 'top': top, 'kind': 'exile', 'sheriff': g['sheriff']}
+        d['results'].append(res)
+        g.setdefault('votes', []).append(dict(res, day=d['no']))
         d['vote'] = None
         detail = '；'.join('%d号 %s' % (s, _votes(counts[s])) for s in sorted(counts)) or '全员弃票'
         g['log'].append('第%d天　%s投票：%s' % (d['no'], 'PK' if v['round'] == 2 else '', detail))
@@ -1973,6 +2037,7 @@ class Room(object):
         st = g['seats'].get(seat)
         v['night_no'] = g['night_no']
         v['badge'] = g['badge']
+        v['votes'] = g.get('votes', [])
         if st:
             role = ROLES[st['role']]
             me = {'role': st['role'], 'alive': st['alive'], 'team': role['team'],
@@ -2203,6 +2268,15 @@ class Room(object):
             'speak': d['speak'], 'results': d['results'], 'pk': d['pk'],
             'sheriff': g['sheriff'],
         }
+        tm = d.get('timer')
+        if tm and tm['stage'] == d['stage']:
+            # 只给还剩几秒，不给绝对时间：手机的钟和服务器的钟不一定对得上
+            paused = tm['left'] is not None
+            left = tm['left'] if paused else max(0.0, tm['end'] - time.time())
+            out['timer'] = {'seat': tm['seat'], 'secs': tm['secs'], 'left': round(left, 2), 'paused': paused,
+                            'sheriff': tm.get('sheriff', False)}
+        if d['stage'] in SPEECH_STAGES and self._sheriff_bonus_ok():
+            out['sheriff_extra'] = self.config.get('sheriff_extra', 30)
         if d['order_opts'] and d['stage'] == 'discuss':
             out['order'] = {'mine': bool(seat) and seat == g['sheriff'], 'opts': d['order_opts']}
         if d['settle']:

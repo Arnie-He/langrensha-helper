@@ -3,6 +3,7 @@
  * 和游戏逻辑无关，app.js 通过 window.FX 调用：
  *   FX.bgm.want(on)    需要 / 不需要背景音乐（受静音开关控制，第一次点屏幕后才能出声）
  *   FX.bgm.toggle()    开 / 关背景音乐
+ *   FX.beep(hz, 秒, 音量) 发言计时钟的嘀声
  */
 (function () {
   'use strict';
@@ -217,6 +218,20 @@
     g.gain.linearRampToValueAtTime(to, t + secs);
   }
 
+  // 发言计时钟的提示音：一声短促的正弦波
+  function beep(f, len, vol) {
+    var c = bgm.ctx;
+    if (!c || c.state !== 'running') return;
+    var o = c.createOscillator(), g = c.createGain(), t = c.currentTime;
+    o.type = 'sine';
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + .006);
+    g.gain.exponentialRampToValueAtTime(.0001, t + len);
+    o.connect(g); g.connect(c.destination);
+    o.start(t); o.stop(t + len + .05);
+  }
+
   bgm.check();
-  window.FX = { bgm: bgm };
+  window.FX = { bgm: bgm, beep: beep };
 })();
