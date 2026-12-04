@@ -52,7 +52,23 @@
     want: function (on) { this.wanted = !!on; this.sync(); },
 
     // 播报语音时压低（不停下，免得一句一句地断断续续）
-    level: function () { return this.file ? (this.ducked ? .25 : .8) : (this.ducked ? .12 : .4); },
+    // bgm.m4a 本身很轻（峰值 -3 dBFS，平均 -18 dBFS），所以放大 2 倍再过限幅器，响的地方不会爆音
+    level: function () { return this.file ? (this.ducked ? .5 : 2) : (this.ducked ? .25 : .8); },
+
+    // 限幅器：背景音乐都从这里出去
+    limiter: function () {
+      var c = this.ctx;
+      if (!this.lim) {
+        var l = this.lim = c.createDynamicsCompressor();
+        l.threshold.value = -8;
+        l.knee.value = 4;
+        l.ratio.value = 20;
+        l.attack.value = .003;
+        l.release.value = .25;
+        l.connect(c.destination);
+      }
+      return this.lim;
+    },
     duck: function (on) {
       on = !!on;
       if (on === this.ducked) return;
@@ -84,7 +100,7 @@
           this.fileGain = c.createGain();
           this.fileGain.gain.value = 0;
           c.createMediaElementSource(a).connect(this.fileGain);
-          this.fileGain.connect(c.destination);
+          this.fileGain.connect(this.limiter());
         }
         this.playing = true;
         var p = a.play();
@@ -124,7 +140,7 @@
       self.bus.connect(verb);
       verb.connect(wet);
       wet.connect(self.out);
-      self.out.connect(c.destination);
+      self.out.connect(self.limiter());
       self.step = 0;
       self.next = c.currentTime + .1;
       self.timer = setInterval(function () { self.tick(); }, 60);
