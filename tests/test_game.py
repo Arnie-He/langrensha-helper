@@ -1513,6 +1513,8 @@ class Sheriff(unittest.TestCase):
         e = t.day()['elect']
         self.assertEqual((t.stage(), e['cands'], e['withdrawn']), ('e_vote', [4, 7], [2]))
         self.assertEqual(e['vote']['voters'], [1, 3, 5, 6, 8, 9])      # 只有警下投票
+        feed = t.g['day']['feed']
+        self.assertEqual(feed[feed.index('退水：2号') + 1], '留在警上：4号、7号')
         with self.assertRaises(GameError):
             t.act(2, 'elect_vote', target=7)                 # 退水的人不能投
         with self.assertRaises(GameError):

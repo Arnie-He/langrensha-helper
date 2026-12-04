@@ -777,9 +777,10 @@
       var meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.setAttribute('content', tc);
     }
-    // 背景音乐只在首页、大厅、结束页放；这台手机正在播报语音时先让开，播完再接着放。
+    // 背景音乐在首页、大厅、每天晚上、结束页放，白天不放；这台手机正在播报语音时压低，播完再恢复。
     // 背景音乐的开关（FX.bgm.muted）和语音播报（Speaker）是两套互不相干的东西。
-    FX.bgm.want((home || V.phase === 'lobby' || V.phase === 'over') && !Speaker.text);
+    FX.bgm.want(home || V.phase === 'lobby' || V.phase === 'night' || V.phase === 'over');
+    FX.bgm.duck(!!Speaker.text);
   }
 
   function frame(o) {

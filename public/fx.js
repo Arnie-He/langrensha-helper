@@ -2,6 +2,7 @@
  *
  * 和游戏逻辑无关，app.js 通过 window.FX 调用：
  *   FX.bgm.want(on)    需要 / 不需要背景音乐（受静音开关控制，第一次点屏幕后才能出声）
+ *   FX.bgm.duck(on)    这台手机在播报语音时把背景音乐压低，播完再恢复
  *   FX.bgm.toggle()    开 / 关背景音乐
  *   FX.beep(hz, 秒, 音量) 发言计时钟的嘀声
  */
@@ -16,7 +17,7 @@
   // 优先播放 audio/bgm.m4a（如果有人放了一首进去）；没有就用 WebAudio 现场合成一段夜晚小调。
 
   var bgm = {
-    muted: store('lrs:bgm') === 'off', wanted: false, ctx: null, out: null, timer: null, step: 0, next: 0,
+    muted: store('lrs:bgm') === 'off', wanted: false, ducked: false, ctx: null, out: null, timer: null, step: 0, next: 0,
     file: null, fileChecked: false, playing: false,
 
     // 页面一打开就看有没有 bgm.m4a，这样第一次点屏幕时就知道该放哪一种
@@ -50,6 +51,17 @@
 
     want: function (on) { this.wanted = !!on; this.sync(); },
 
+    // 播报语音时压低（不停下，免得一句一句地断断续续）
+    level: function () { return this.file ? (this.ducked ? .25 : .8) : (this.ducked ? .12 : .4); },
+    duck: function (on) {
+      on = !!on;
+      if (on === this.ducked) return;
+      this.ducked = on;
+      if (!this.playing || !this.ctx) return;
+      var g = this.file ? this.fileGain : this.out;
+      if (g) ramp(this.ctx, g, this.level(), on ? .3 : 1.2);
+    },
+
     toggle: function () {
       this.muted = !this.muted;
       store('lrs:bgm', this.muted ? 'off' : 'on');
@@ -77,7 +89,7 @@
         this.playing = true;
         var p = a.play();
         if (p && p.catch) p.catch(function () { self.playing = false; });
-        ramp(c, this.fileGain, .38, 1.5);
+        ramp(c, this.fileGain, this.level(), 1.5);
         return;
       }
       if (!this.ctx || this.ctx.state !== 'running') return;
@@ -102,7 +114,7 @@
       var c = this.ctx, self = this;
       self.out = c.createGain();
       self.out.gain.setValueAtTime(0, c.currentTime);
-      self.out.gain.linearRampToValueAtTime(.2, c.currentTime + 2.5);
+      self.out.gain.linearRampToValueAtTime(self.level(), c.currentTime + 2.5);
       var verb = c.createConvolver();
       verb.buffer = impulse(c, 2.8);
       var wet = c.createGain();

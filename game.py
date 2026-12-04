@@ -1475,6 +1475,8 @@ class Room(object):
         e['cands'] = [s for s in e['cands'] if s not in out]
         if out:
             d['feed'].append('退水：' + _join(out))
+            if e['cands']:
+                d['feed'].append('留在警上：' + _join(e['cands']))
             self.cue(['n%d' % s for s in out] + ['elect_withdrawn'])
         else:
             d['feed'].append('没有人退水')

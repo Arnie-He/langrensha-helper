@@ -123,7 +123,7 @@ function reset(o) {
   globalThis.history = { replaceState: function () {} };
   globalThis.localStorage = { getItem: function (k) { return k in store ? store[k] : null; }, setItem: function (k, v) { store[k] = String(v); } };
   globalThis.navigator = {};
-  globalThis.FX = { bgm: { muted: false, want: function () {}, unlock: function () {}, toggle: function () {} } };
+  globalThis.FX = { bgm: { muted: false, want: function () {}, duck: function () {}, unlock: function () {}, toggle: function () {} } };
   globalThis.URLSearchParams = function (s) {
     var m = {};
     String(s || '').replace(/^\?/, '').split('&').forEach(function (kv) { if (kv) { var p = kv.split('='); m[p[0]] = decodeURIComponent(p[1] || ''); } });
